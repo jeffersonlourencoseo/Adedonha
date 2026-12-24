@@ -58,7 +58,7 @@ function comecar(ehHost){
   peer.on('open',()=>{
     if(host){
       if(S) return;
-      S={fase:'sala',cats:(ler('cats')||'Nome|Local (país, cidade ou bairro)|Cor|Objeto|Animal|Comida').split('|'),tempo:0,rodada:0,letra:'',usadas:[],jogadores:[eu],resp:{},pontos:{},total:{[eu]:0},fim:0};
+      S={fase:'sala',cats:(ler('cats')||'Nome|Local (país, cidade ou bairro)|Cor|Objeto|Animal|Comida').split('|'),tempo:300,rodada:0,letra:'',usadas:[],jogadores:[eu],resp:{},pontos:{},total:{[eu]:0},fim:0};
       desenhar();
     } else if(!conn) ligar();
   });
@@ -80,6 +80,52 @@ function ligar(){
   conn.on('open',()=>conn.send({t:'entrar',nome:eu}));
   conn.on('data',m=>{ if(m.t==='voce') eu=m.nome; else {S=m.S; desenhar()} });
   conn.on('close',()=>setTimeout(ligar,1500));
+}
+
+/* ---- conferência na internet: 'ok' = confirmada, 'duvida' = vocês decidem, 'nao' = não achou ---- */
+const CORES='amarelo ambar anil azul bege bordo branco bronze caramelo carmim cinza coral creme dourado escarlate esmeralda ferrugem fucsia gelo grafite grena indigo jambo laranja lavanda lilas limao magenta marfim marrom mostarda nude ocre oliva ouro pessego prata preto purpura rosa roxo rubi salmao terracota tiffany turquesa uva verde vermelho vinho violeta'.split(' ');
+const PISTAS=[[/local|cidade|pa[ií]s|bairro|lugar/i,/cidade|munic[ií]pio|pa[ií]s|bairro|estado|capital|distrito|ilha|continente|regi[aã]o/i],
+  [/animal|bicho/i,/animal|mam[ií]fero|\bave\b|peixe|r[eé]ptil|inseto|anf[ií]bio|esp[eé]cie de|g[eê]nero de/i],
+  [/comida|fruta|doce|bebida/i,/aliment|comida|prato|fruta|fruto|doce|bebida|culin[aá]r|comest[ií]vel|legume|hortali[cç]a|verdura|carne|massa|sobremesa|queijo|bolo|p[aã]o/i],
+  [/objeto/i,/objeto|instrumento|utens[ií]lio|ferramenta|aparelho|m[oó]vel|pe[cç]a|recipiente|m[aá]quina|dispositivo|acess[oó]rio|brinquedo/i]];
+
+async function baixar(url){
+  const c=new AbortController(), t=setTimeout(()=>c.abort(),7000);
+  try{const r=await fetch(url,{signal:c.signal}); if(!r.ok) throw Error(r.status); return await r.json()}
+  finally{clearTimeout(t)}
+}
+async function textos(site,termo,extra){
+  const d=await baixar(`https://${site}/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=6&prop=extracts&explaintext=1${extra}&gsrsearch=${encodeURIComponent(termo)}`);
+  return Object.values((d.query||{}).pages||{}).filter(p=>norm(p.title.replace(/\s*\(.*\)|,.*/g,''))===norm(termo)).map(p=>(p.extract||'').slice(0,600));
+}
+async function conferir(tema,resp){
+  const r=resp.trim(), n=norm(r);
+  try{
+    if(/^cor(es)?$/i.test(tema)) return CORES.includes(n.split(/[ -]/)[0])?'ok':'duvida';
+    if(/^nome/i.test(tema)){
+      const d=await baixar('https://servicodados.ibge.gov.br/api/v2/censos/nomes/'+encodeURIComponent(n.split(' ')[0]));
+      return d.length?'ok':'nao';
+    }
+    const achados=(await Promise.allSettled([textos('pt.wikipedia.org',r,'&exintro=1&exlimit=max'),textos('pt.wiktionary.org',r.toLowerCase(),'')]));
+    const lista=achados.flatMap(a=>a.value||[]);
+    if(!lista.length) return achados.some(a=>a.status==='rejected')?'duvida':'nao';
+    const pista=PISTAS.find(p=>p[0].test(tema));
+    return pista&&lista.some(t=>pista[1].test(t))?'ok':'duvida';
+  }catch(e){return'duvida'}
+}
+
+async function corrigir(){
+  const rodada=S.rodada, letra=norm(S.letra), v={};
+  await Promise.all(S.jogadores.map(async j=>{
+    v[j]=await Promise.all(S.cats.map((c,i)=>{const r=(S.resp[j]||[])[i]||''; return norm(r).startsWith(letra)?conferir(c,r):'nao'}));
+  }));
+  if(S.rodada!==rodada) return;
+  S.veredito=v; S.jogadores.forEach(j=>S.pontos[j]=S.cats.map(()=>0));
+  S.cats.forEach((_,i)=>{
+    const validas=S.jogadores.filter(j=>v[j][i]!=='nao').map(j=>[j,norm(S.resp[j][i])]);
+    validas.forEach(([j,r])=>S.pontos[j][i]=validas.filter(x=>x[1]===r).length>1?5:10);
+  });
+  S.fase='correcao'; publicar();
 }
 
 /* ---- só o celular de quem criou a sala manda no jogo ---- */
@@ -113,14 +159,7 @@ function sortear(){
 function parar(quem){
   if(S.fase!=='jogando') return;
   clearTimeout(relogio); S.fase='parando'; S.quemParou=quem; publicar();
-  setTimeout(()=>{
-    S.jogadores.forEach(j=>S.pontos[j]=S.cats.map(()=>0));
-    S.cats.forEach((_,i)=>{
-      const validas=S.jogadores.map(j=>[j,norm((S.resp[j]||[])[i]||'')]).filter(([,r])=>r[0]===S.letra.toLowerCase());
-      validas.forEach(([j,r])=>S.pontos[j][i]=validas.filter(x=>x[1]===r).length>1?5:10);
-    });
-    S.fase='correcao'; publicar();
-  },1200);
+  setTimeout(corrigir,1200);
 }
 
 function fecharRodada(){
@@ -140,7 +179,7 @@ function desenhar(){
     <p class="aviso">Na sala: <b>${S.jogadores.map(esc).join(', ')}</b></p>`+
     (host?`<button id="link">Copiar link pra chamar</button>
     <label>Temas (um por linha)</label><textarea id="cats" rows="7">${esc(txt)}</textarea>
-    <label>Tempo</label><select id="tempo">${[[0,'Sem limite'],[60,'1 minuto'],[120,'2 minutos'],[180,'3 minutos']].map(([v,n])=>`<option value="${v}" ${S.tempo==v?'selected':''}>${n}</option>`).join('')}</select>
+    <label>Tempo</label><select id="tempo">${[[0,'Sem limite'],[60,'1 minuto'],[120,'2 minutos'],[180,'3 minutos'],[300,'5 minutos']].map(([v,n])=>`<option value="${v}" ${S.tempo==v?'selected':''}>${n}</option>`).join('')}</select>
     <button id="ir">Sortear letra 🎲</button>`:'<p class="aviso">Esperando começar...</p>');
     if(host){
       $('#link').onclick=()=>{const u=location.origin+location.pathname+'?sala='+sala; navigator.share?navigator.share({url:u}).catch(()=>{}):navigator.clipboard.writeText(u)};
@@ -162,13 +201,13 @@ function desenhar(){
     conferir();
   }
   else if(S.fase==='parando'){
-    app.innerHTML=`<div class="letra">FIM!</div><p class="aviso">${esc(S.quemParou)} finalizou a rodada</p>`;
+    app.innerHTML=`<div class="letra">FIM!</div><p class="aviso">${esc(S.quemParou)} finalizou a rodada</p><p class="aviso">🔎 Conferindo as respostas na internet...</p>`;
     if(!mesma) enviar({t:'resp',rodada:S.rodada,v:minhas});
   }
   else if(S.fase==='correcao'){
     const y=scrollY;
-    app.innerHTML=`<p class="aviso">Letra <b>${S.letra}</b>. Confiram juntos: 10 = única, 5 = repetida, 0 = não vale</p>`+
-    S.cats.map((c,i)=>`<label>${esc(c)}</label>`+S.jogadores.map((j,n)=>`<div class="linha"><span><b>${esc(j)}:</b> ${esc((S.resp[j]||[])[i]||'—')}</span>
+    app.innerHTML=`<p class="aviso">Letra <b>${S.letra}</b>. ✅ confirmada · ❓ vocês decidem · ❌ não achei<br>10 = única, 5 = repetida, 0 = não vale. Podem mudar os pontos.</p>`+
+    S.cats.map((c,i)=>`<label>${esc(c)}</label>`+S.jogadores.map((j,n)=>`<div class="linha"><span>${{ok:'✅',duvida:'❓',nao:'❌'}[S.veredito[j][i]]} <b>${esc(j)}:</b> ${esc((S.resp[j]||[])[i]||'—')}</span>
     <select data-n="${n}" data-i="${i}">${[0,5,10].map(v=>`<option ${S.pontos[j][i]===v?'selected':''}>${v}</option>`).join('')}</select></div>`).join('')).join('')+
     (host?'<button id="ok">Somar pontos ✅</button>':'<p class="aviso">Quem criou a sala soma os pontos</p>');
     app.querySelectorAll('select').forEach(el=>el.onchange=()=>enviar({t:'ponto',j:S.jogadores[el.dataset.n],i:+el.dataset.i,v:+el.value}));
