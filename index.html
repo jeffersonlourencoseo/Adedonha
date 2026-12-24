@@ -155,14 +155,14 @@ function desenhar(){
     if(mesma) return; // não apaga o que está sendo digitado
     app.innerHTML=`<div class="letra">${S.letra}</div><p class="aviso" id="t"></p>`+
     S.cats.map((c,i)=>`<label>${esc(c)}</label><input data-i="${i}" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="30" value="${esc(minhas[i])}">`).join('')+
-    `<button class="stop" id="stop">STOP! ✋</button>`;
+    `<button class="stop" id="stop">FINALIZEI! ✋</button>`;
     const conferir=()=>$('#stop').disabled=minhas.some(v=>!v.trim());
     app.querySelectorAll('input').forEach(el=>el.oninput=()=>{minhas[el.dataset.i]=el.value;enviar({t:'resp',rodada:S.rodada,v:minhas});conferir()});
     $('#stop').onclick=()=>enviar({t:'stop',rodada:S.rodada});
     conferir();
   }
   else if(S.fase==='parando'){
-    app.innerHTML=`<div class="letra">STOP!</div><p class="aviso">${esc(S.quemParou)} parou a rodada</p>`;
+    app.innerHTML=`<div class="letra">FIM!</div><p class="aviso">${esc(S.quemParou)} finalizou a rodada</p>`;
     if(!mesma) enviar({t:'resp',rodada:S.rodada,v:minhas});
   }
   else if(S.fase==='correcao'){
