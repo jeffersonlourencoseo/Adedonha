@@ -30,6 +30,7 @@ const $=s=>document.querySelector(s), app=$('#app');
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const norm=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
 const PREFIXO='adedonha-fam-';
+const MAXIMO=300000, MINIMO=120000; // 5 e 2 minutos
 let peer, host=false, eu='', sala='', S=null, conns={}, conn=null, minhas=[], ultimo=0, visto={}, rodadaVista=0, tela='', relogio;
 
 function guardar(k,v){try{localStorage.setItem(k,v)}catch(e){}}
@@ -58,7 +59,7 @@ function comecar(ehHost){
   peer.on('open',()=>{
     if(host){
       if(S) return;
-      S={fase:'sala',cats:(ler('cats')||'Nome|Local (país, cidade ou bairro)|Cor|Objeto|Animal|Comida').split('|'),tempo:300,rodada:0,letra:'',usadas:[...ler('usadas')],jogadores:[eu],resp:{},pontos:{},total:{[eu]:0},fim:0};
+      S={fase:'sala',cats:(ler('cats')||'Nome|Local (país, cidade ou bairro)|Cor|Objeto|Animal|Comida').split('|'),rodada:0,letra:'',usadas:[...ler('usadas')],jogadores:[eu],resp:{},pontos:{},total:{[eu]:0},fim:0};
       desenhar();
     } else if(!conn) ligar();
   });
@@ -146,7 +147,7 @@ async function corrigir(){
 /* ---- só o celular de quem criou a sala manda no jogo ---- */
 function receber(quem,m){
   if(m.t==='resp' && (S.fase==='jogando'||S.fase==='parando') && m.rodada===S.rodada){S.resp[quem]=m.v; return}
-  if(m.t==='stop' && S.fase==='jogando' && m.rodada===S.rodada) parar(quem);
+  if(m.t==='stop' && S.fase==='jogando' && m.rodada===S.rodada && S.fim-Date.now()<=MAXIMO-MINIMO+1500) parar(quem);
   if(m.t==='ponto' && S.fase==='correcao' && [0,5,10].includes(m.v) && S.pontos[m.j]){S.pontos[m.j][m.i]=m.v; publicar()}
 }
 function enviar(m){ if(host) receber(eu,m); else if(conn&&conn.open) conn.send(m); }
@@ -165,9 +166,9 @@ function sortear(){
   if(!letras.length){S.usadas=[];letras=[...'ABCDEFGHIJLMNOPRSTUV']}
   S.letra=letras[Math.random()*letras.length|0]; S.usadas.push(S.letra); guardar('usadas',S.usadas.join(''));
   S.rodada++; S.fase='jogando'; S.resp={}; S.pontos={}; S.quemParou='';
-  S.fim=S.tempo?Date.now()+S.tempo*1000:0;
+  S.fim=Date.now()+MAXIMO;
   clearTimeout(relogio);
-  if(S.tempo) relogio=setTimeout(()=>parar('O tempo'),S.tempo*1000);
+  relogio=setTimeout(()=>parar('O tempo'),MAXIMO);
   publicar();
 }
 
@@ -194,13 +195,12 @@ function desenhar(){
     <p class="aviso">Na sala: <b>${S.jogadores.map(esc).join(', ')}</b></p>`+
     (host?`<button id="link">Copiar link pra chamar</button>
     <label>Temas (um por linha)</label><textarea id="cats" rows="7">${esc(txt)}</textarea>
-    <label>Tempo</label><select id="tempo">${[[0,'Sem limite'],[60,'1 minuto'],[120,'2 minutos'],[180,'3 minutos'],[300,'5 minutos']].map(([v,n])=>`<option value="${v}" ${S.tempo==v?'selected':''}>${n}</option>`).join('')}</select>
+    <p class="aviso">⏱️ Máximo de 5 minutos. FINALIZEI libera depois de 2.</p>
     <button id="ir">Sortear letra 🎲</button>`:'<p class="aviso">Esperando começar...</p>');
     if(host){
       $('#link').onclick=()=>{const u=location.origin+location.pathname+'?sala='+sala; navigator.share?navigator.share({url:u}).catch(()=>{}):navigator.clipboard.writeText(u)};
       const salvar=()=>{const l=$('#cats').value.split('\n').map(s=>s.replace(/\|/g,' ').trim()).filter(Boolean); if(l.length){S.cats=l;guardar('cats',l.join('|'))}};
       $('#cats').oninput=salvar;
-      $('#tempo').onchange=e=>S.tempo=+e.target.value;
       $('#ir').onclick=()=>{salvar();sortear()};
       if(foco) $('#cats').focus();
     }
@@ -210,10 +210,9 @@ function desenhar(){
     app.innerHTML=`<div class="letra">${S.letra}</div><p class="aviso" id="t"></p>`+(host?'<button id="outra">🔁 Sortear outra letra</button>':'')+
     S.cats.map((c,i)=>`<label>${esc(c)}</label><input data-i="${i}" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="30" value="${esc(minhas[i])}">`).join('')+
     `<button class="stop" id="stop">FINALIZEI! ✋</button>`;
-    const conferir=()=>$('#stop').disabled=minhas.some(v=>!v.trim());
-    app.querySelectorAll('input').forEach(el=>el.oninput=()=>{minhas[el.dataset.i]=el.value;enviar({t:'resp',rodada:S.rodada,v:minhas});conferir()});
+    app.querySelectorAll('input').forEach(el=>el.oninput=()=>{minhas[el.dataset.i]=el.value;enviar({t:'resp',rodada:S.rodada,v:minhas});botao()});
     $('#stop').onclick=()=>enviar({t:'stop',rodada:S.rodada});
-    conferir();
+    botao();
     if(host) $('#outra').onclick=()=>{if(confirm('Trocar a letra? O que foi escrito será apagado.')) sortear()};
   }
   else if(S.fase==='parando'){
@@ -237,11 +236,15 @@ function desenhar(){
   }
 }
 
-setInterval(()=>{
-  const el=$('#t'); if(!el||!S) return;
-  const fim=host?S.fim:S.fimLocal;
-  el.textContent=fim?'⏱️ '+Math.max(0,Math.ceil((fim-Date.now())/1000))+'s':'';
-},300);
+function botao(){
+  const el=$('#t'), b=$('#stop'); if(!el||!b||!S) return;
+  const resta=Math.max(0,(host?S.fim:S.fimLocal)-Date.now()), espera=resta-(MAXIMO-MINIMO);
+  const mmss=ms=>{const t=Math.ceil(ms/1000);return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')};
+  el.textContent='⏱️ '+mmss(resta);
+  b.disabled=espera>0||minhas.some(v=>!v.trim());
+  b.textContent=espera>0?'FINALIZEI libera em '+mmss(espera):'FINALIZEI! ✋';
+}
+setInterval(botao,300);
 inicio();
 </script>
 </body>
