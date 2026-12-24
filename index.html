@@ -58,7 +58,7 @@ function comecar(ehHost){
   peer.on('open',()=>{
     if(host){
       if(S) return;
-      S={fase:'sala',cats:(ler('cats')||'Nome|Local (país, cidade ou bairro)|Cor|Objeto|Animal|Comida').split('|'),tempo:300,rodada:0,letra:'',usadas:[],jogadores:[eu],resp:{},pontos:{},total:{[eu]:0},fim:0};
+      S={fase:'sala',cats:(ler('cats')||'Nome|Local (país, cidade ou bairro)|Cor|Objeto|Animal|Comida').split('|'),tempo:300,rodada:0,letra:'',usadas:[...ler('usadas')],jogadores:[eu],resp:{},pontos:{},total:{[eu]:0},fim:0};
       desenhar();
     } else if(!conn) ligar();
   });
@@ -163,7 +163,7 @@ function publicar(){
 function sortear(){
   let letras=[...'ABCDEFGHIJLMNOPRSTUV'].filter(l=>!S.usadas.includes(l));
   if(!letras.length){S.usadas=[];letras=[...'ABCDEFGHIJLMNOPRSTUV']}
-  S.letra=letras[Math.random()*letras.length|0]; S.usadas.push(S.letra);
+  S.letra=letras[Math.random()*letras.length|0]; S.usadas.push(S.letra); guardar('usadas',S.usadas.join(''));
   S.rodada++; S.fase='jogando'; S.resp={}; S.pontos={}; S.quemParou='';
   S.fim=S.tempo?Date.now()+S.tempo*1000:0;
   clearTimeout(relogio);
@@ -207,13 +207,14 @@ function desenhar(){
   }
   else if(S.fase==='jogando'){
     if(mesma) return; // não apaga o que está sendo digitado
-    app.innerHTML=`<div class="letra">${S.letra}</div><p class="aviso" id="t"></p>`+
+    app.innerHTML=`<div class="letra">${S.letra}</div><p class="aviso" id="t"></p>`+(host?'<button id="outra">🔁 Sortear outra letra</button>':'')+
     S.cats.map((c,i)=>`<label>${esc(c)}</label><input data-i="${i}" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="30" value="${esc(minhas[i])}">`).join('')+
     `<button class="stop" id="stop">FINALIZEI! ✋</button>`;
     const conferir=()=>$('#stop').disabled=minhas.some(v=>!v.trim());
     app.querySelectorAll('input').forEach(el=>el.oninput=()=>{minhas[el.dataset.i]=el.value;enviar({t:'resp',rodada:S.rodada,v:minhas});conferir()});
     $('#stop').onclick=()=>enviar({t:'stop',rodada:S.rodada});
     conferir();
+    if(host) $('#outra').onclick=()=>{if(confirm('Trocar a letra? O que foi escrito será apagado.')) sortear()};
   }
   else if(S.fase==='parando'){
     app.innerHTML=`<div class="letra">FIM!</div><p class="aviso">${esc(S.quemParou)} finalizou a rodada</p><p class="aviso">🔎 Conferindo as respostas na internet...</p>`;
