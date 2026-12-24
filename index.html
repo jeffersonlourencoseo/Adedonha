@@ -24,14 +24,41 @@ label{font-weight:700;display:block;margin-top:8px}
 </head>
 <body>
 <main><h1>✏️ Adedonha</h1><p class="aviso" id="rede"></p><div id="app"></div></main>
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
 const $=s=>document.querySelector(s), app=$('#app');
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const norm=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
-const PREFIXO='adedonha-fam-';
 const MAXIMO=300000, MINIMO=120000; // 5 e 2 minutos
 let peer, host=false, eu='', sala='', S=null, conns={}, conn=null, minhas=[], ultimo=0, visto={}, rodadaVista=0, tela='', relogio;
+
+/* ---- ligação entre os aparelhos: as mensagens passam por um servidor (MQTT), sem conexão direta ---- */
+const SERVIDOR='wss://broker.emqx.io:8084/mqtt', CANAL='tmjl-adedonha-v1/';
+class Ligacao{
+  constructor(sala,souHost){
+    this.base=CANAL+sala+'/'; this.id=Math.random().toString(36).slice(2,10); this.souHost=souHost;
+    this.ouvir={}; this.conns={}; this.destroyed=false; let abriu=false;
+    this.cli=mqtt.connect(SERVIDOR,{reconnectPeriod:1500,connectTimeout:8000,keepalive:20});
+    this.cli.on('connect',()=>this.cli.subscribe(this.base+(souHost?'host':this.id),e=>{
+      if(!e&&!abriu){abriu=true; this.ouvir.open&&this.ouvir.open()}
+    }));
+    this.cli.on('message',(topico,txt)=>{
+      let m; try{m=JSON.parse(txt.toString())}catch(e){return}
+      if(!souHost){const c=this.conns.host; return c&&c.ouvir.data&&c.ouvir.data(m.d)}
+      let c=this.conns[m.de];
+      if(!c){c=this.conns[m.de]=this.canal(m.de); this.ouvir.connection(c)}
+      c.ouvir.data(m.d);
+    });
+  }
+  canal(destino){
+    const c={ouvir:{},open:true,on:(e,f)=>c.ouvir[e]=f,
+      send:d=>{if(this.cli.connected) this.cli.publish(this.base+destino,JSON.stringify({de:this.id,d}))}};
+    return c;
+  }
+  connect(){const c=this.conns.host=this.canal('host'); setTimeout(()=>c.ouvir.open&&c.ouvir.open()); return c}
+  on(e,f){this.ouvir[e]=f}
+  destroy(){this.destroyed=true; this.cli.end(true)}
+}
 
 function guardar(k,v){try{localStorage.setItem(k,v)}catch(e){}}
 function ler(k){try{return localStorage.getItem(k)||''}catch(e){return''}}
@@ -53,15 +80,16 @@ function comecar(ehHost){
   sala=ehHost?Array.from({length:4},()=>'ABCDEFGHJKMNPQRSTUVWXYZ'[Math.random()*23|0]).join(''):$('#cod').value.trim().toUpperCase();
   if(sala.length!==4) return alert('O código tem 4 letras');
   app.innerHTML='<p class="aviso">Conectando...</p>';
-  peer=host?new Peer(PREFIXO+sala):new Peer();
-  peer.on('disconnected',()=>setTimeout(()=>{if(!peer.destroyed)peer.reconnect()},1000));
-  peer.on('error',e=>{ if(!S){peer.destroy();inicio(e.type==='peer-unavailable'?'Sala não encontrada. Confira o código.':'Erro de conexão: '+e.type)} });
+  if(!window.mqtt) return inicio('Não carregou. Confira a internet e recarregue a página.');
+  S=null; conn=null; peer=new Ligacao(sala,host);
+  const tentativa=peer;
+  setTimeout(()=>{ if(peer===tentativa&&!S){peer.destroy(); inicio(host?'Não consegui conectar. Tente de novo.':'Sala não respondeu. Confira o código e se o criador está com o jogo aberto na tela.')} },20000);
   peer.on('open',()=>{
     if(host){
       if(S) return;
       S={fase:'sala',cats:(ler('cats')||'Nome|Local (país, cidade ou bairro)|Cor|Objeto|Animal|Comida').split('|'),rodada:0,letra:'',usadas:[...ler('usadas')],jogadores:[eu],resp:{},pontos:{},total:{[eu]:0},fim:0};
       desenhar();
-    } else if(!conn) ligar();
+    } else ligar();
   });
   if(host) peer.on('connection',c=>{
     c.on('data',m=>{
@@ -82,20 +110,19 @@ function comecar(ehHost){
 }
 
 function ligar(){
-  if(conn){const velha=conn; conn=null; try{velha.close()}catch(e){}}
-  const c=conn=peer.connect(PREFIXO+sala,{reliable:true}); ultimo=Date.now();
+  const c=conn=peer.connect(); ultimo=Date.now();
   c.on('open',()=>c.send({t:'entrar',nome:eu}));
-  c.on('data',m=>{ if(c!==conn) return; ultimo=Date.now();
+  c.on('data',m=>{ ultimo=Date.now();
     if(m.t==='voce') eu=m.nome; else if(m.t==='estado'){S=m.S; desenhar()} });
 }
 
-// o aparelho convidado pergunta a cada 2s como está o jogo; sem resposta, reconecta
+// o convidado insiste até entrar e depois pergunta a cada 2s como está o jogo
 setInterval(()=>{
-  if(host||!peer||peer.destroyed||!S) return;
+  if(host||!peer||peer.destroyed||!conn) return;
+  if(!S) return conn.send({t:'entrar',nome:eu});
   const caiu=Date.now()-ultimo>6000;
   $('#rede').textContent=caiu?'⚠️ Sem conexão com o criador da sala. Reconectando...':'';
-  if(conn&&conn.open) conn.send({t:'ping',chave:S.fase+S.rodada});
-  if(Date.now()-ultimo>8000){ if(peer.disconnected) peer.reconnect(); else ligar() }
+  conn.send(caiu?{t:'entrar',nome:eu}:{t:'ping',chave:S.fase+S.rodada});
 },2000);
 
 /* ---- conferência na internet: 'ok' = confirmada, 'duvida' = vocês decidem, 'nao' = não achou ---- */
