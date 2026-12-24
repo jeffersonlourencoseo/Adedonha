@@ -23,14 +23,14 @@ label{font-weight:700;display:block;margin-top:8px}
 </style>
 </head>
 <body>
-<main><h1>✏️ Adedonha</h1><div id="app"></div></main>
+<main><h1>✏️ Adedonha</h1><p class="aviso" id="rede"></p><div id="app"></div></main>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const $=s=>document.querySelector(s), app=$('#app');
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const norm=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
 const PREFIXO='adedonha-fam-';
-let peer, host=false, eu='', sala='', S=null, conns={}, conn=null, minhas=[], rodadaVista=0, tela='', relogio;
+let peer, host=false, eu='', sala='', S=null, conns={}, conn=null, minhas=[], ultimo=0, visto={}, rodadaVista=0, tela='', relogio;
 
 function guardar(k,v){try{localStorage.setItem(k,v)}catch(e){}}
 function ler(k){try{return localStorage.getItem(k)||''}catch(e){return''}}
@@ -70,17 +70,32 @@ function comecar(ehHost){
         c.nome=n; conns[n]=c;
         if(!S.jogadores.includes(n)){S.jogadores.push(n);S.total[n]=0}
         c.send({t:'voce',nome:n}); publicar();
-      } else if(c.nome) receber(c.nome,m);
+      } else if(c.nome){
+        visto[c.nome]=Date.now();
+        if(m.t!=='ping') return receber(c.nome,m);
+        // se ficou pra trás, manda a tela certa de novo
+        if(m.chave!==S.fase+S.rodada) c.send(estadoPara(c.nome)); else c.send({t:'pong'});
+      }
     });
   });
 }
 
 function ligar(){
-  conn=peer.connect(PREFIXO+sala,{reliable:true});
-  conn.on('open',()=>conn.send({t:'entrar',nome:eu}));
-  conn.on('data',m=>{ if(m.t==='voce') eu=m.nome; else {S=m.S; desenhar()} });
-  conn.on('close',()=>setTimeout(ligar,1500));
+  if(conn){const velha=conn; conn=null; try{velha.close()}catch(e){}}
+  const c=conn=peer.connect(PREFIXO+sala,{reliable:true}); ultimo=Date.now();
+  c.on('open',()=>c.send({t:'entrar',nome:eu}));
+  c.on('data',m=>{ if(c!==conn) return; ultimo=Date.now();
+    if(m.t==='voce') eu=m.nome; else if(m.t==='estado'){S=m.S; desenhar()} });
 }
+
+// o aparelho convidado pergunta a cada 2s como está o jogo; sem resposta, reconecta
+setInterval(()=>{
+  if(host||!peer||peer.destroyed||!S) return;
+  const caiu=Date.now()-ultimo>6000;
+  $('#rede').textContent=caiu?'⚠️ Sem conexão com o criador da sala. Reconectando...':'';
+  if(conn&&conn.open) conn.send({t:'ping',chave:S.fase+S.rodada});
+  if(Date.now()-ultimo>8000){ if(peer.disconnected) peer.reconnect(); else ligar() }
+},2000);
 
 /* ---- conferência na internet: 'ok' = confirmada, 'duvida' = vocês decidem, 'nao' = não achou ---- */
 const CORES='amarelo ambar anil azul bege bordo branco bronze caramelo carmim cinza coral creme dourado escarlate esmeralda ferrugem fucsia gelo grafite grena indigo jambo laranja lavanda lilas limao magenta marfim marrom mostarda nude ocre oliva ouro pessego prata preto purpura rosa roxo rubi salmao terracota tiffany turquesa uva verde vermelho vinho violeta'.split(' ');
@@ -136,12 +151,12 @@ function receber(quem,m){
 }
 function enviar(m){ if(host) receber(eu,m); else if(conn&&conn.open) conn.send(m); }
 
+function estadoPara(n){
+  const resp=S.fase==='correcao'?S.resp:{[n]:S.resp[n]||[]}; // ninguém cola
+  return {t:'estado',S:{...S,resp,resta:S.fim?S.fim-Date.now():0}};
+}
 function publicar(){
-  for(const [n,c] of Object.entries(conns)){
-    if(!c.open) continue;
-    const resp=S.fase==='correcao'?S.resp:{[n]:S.resp[n]||[]}; // ninguém cola
-    c.send({t:'estado',S:{...S,resp,resta:S.fim?S.fim-Date.now():0}});
-  }
+  for(const [n,c] of Object.entries(conns)) if(c.open) c.send(estadoPara(n));
   desenhar();
 }
 
